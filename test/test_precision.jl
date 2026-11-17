@@ -6,8 +6,6 @@ using Test
 using Random
 using StructArrays
 
-include("testutils.jl")
-
 struct _PrecisionTree
     children::Vector{_PrecisionTree}
     value::Float32
@@ -30,6 +28,7 @@ end
     @test get_precision(Ref{Union{Nothing,Float32}}(nothing)) ==
           HeterogeneousComputing.NoPrecision{Union{Nothing,Float32}}
     @test get_precision_fromtype(_PrecisionTree) === Float32
+    @test @inferred(get_gencontext(Int)) === HeterogeneousComputing.NoGenContext(Int)
 
     # @test @inferred(get_precision(data)) == Float32
     @test get_precision(data) == Float32
