@@ -8,6 +8,7 @@ Tools for heterogeneous computing in Julia.
 module HeterogeneousComputing
 
 using Random
+using SHA: sha256
 using Base: AbstractLock
 
 using MLDataDevices: MLDataDevices, AbstractDevice, CPUDevice, UnknownDevice
@@ -21,6 +22,7 @@ include("rng.jl")
 include("compute_unit.jl")
 include("gen_context.jl")
 include("threefry.jl")
+include("streamkey.jl")
 include("numtype.jl")
 include("on_device.jl")
 include("field_recursion.jl")

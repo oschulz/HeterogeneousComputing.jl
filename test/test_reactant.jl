@@ -108,6 +108,7 @@ Adapt.@adapt_structure _ReactantBox
             u1 = DeviceUnit(reactant_device(; device = devs[2]))
             @test u0 != u1
             @test Reactant.XLA.device(allocate_array(u1, Float32, 3)) == devs[2]
+            @test Reactant.XLA.device(rootrng(u1, 42).rng.seed) == devs[2]
             @test u0 == get_compute_unit(Reactant.to_rarray(rand(2); device = devs[1]))
             # Unspecified clients and devices are resolved like Reactant does:
             @test DeviceUnit(ReactantDevice()) == u0
@@ -196,9 +197,79 @@ Adapt.@adapt_structure _ReactantBox
             @test @jit(((ctx, y) -> y .+ randn(ctx, size(y)))(ctx1, y1)) isa Reactant.ConcreteRArray{Float32,1}
             @test adapt(CPUnit(), ctx0) isa GenContext{Float32,CPUnit,Xoshiro}
             @test get_compute_unit(get_rng(adapt(u1, GenContext{Float32}(Xoshiro(1))))) == u1
+
+            root = rootrng(u0, 11)
+            moved = adapt(u1, root)
+            @test get_compute_unit(moved.rng.seed) == u1
+            @test rng_streamkey(moved) == rng_streamkey(root)
         end
     end
 
     g = on_device((x, y) -> sum(x .* y), cunit, rand(Float32, 3), rand(Float32, 3))
     @test g(ones(Float32, 3), ones(Float32, 3)) ≈ 3
+
+    @testset "stream keys" begin
+        kctx = GenContext{Float32}(cunit, rootrng(cunit, 42))
+        @test get_rng(kctx) isa KeyedRNG{<:Reactant.ReactantRNG}
+        @test get_compute_unit(get_rng(kctx)) == cunit
+        @test rng_streamkey(get_rng(kctx)) == rng_streamkey(rootrng(42))
+        child = subcontext(kctx, :chain, 1)
+        @test get_rng(child) isa KeyedRNG{<:Reactant.ReactantRNG}
+        @test get_compute_unit(child) == cunit
+        @test rng_streamkey(get_rng(child)) == rng_streamkey(subrng(rootrng(42), :chain, 1))
+        same_child() = subcontext(GenContext{Float32}(cunit, rootrng(cunit, 42)), :chain, 1)
+        @test Array(get_rng(same_child()).rng.seed) == Array(get_rng(child).rng.seed)
+
+        # Compiled code draws from the wrapped RNG, whose state advances
+        # across calls. The key stays with the RNG on the host:
+        h(ctx, x) = x .+ randn(ctx, size(x))
+        h_compiled = @compile h(child, x)
+        y1, y2 = h_compiled(child, x), h_compiled(child, x)
+        @test y1 isa Reactant.ConcreteRArray{Float32,1} && Array(y1) != Array(y2)
+        @test rng_streamkey(get_rng(child)) == rng_streamkey(get_rng(same_child()))
+        # The same compiled function draws reproducibly for each key:
+        other_child() = subcontext(GenContext{Float32}(cunit, rootrng(cunit, 42)), :chain, 2)
+        @test Array(h_compiled(other_child(), x)) == Array(h_compiled(other_child(), x))
+        @test Array(h_compiled(other_child(), x)) != Array(h_compiled(same_child(), x))
+        @test Array(h_compiled(same_child(), x)) == Array(y1)
+
+        # Bare keyed RNGs, on_device and user structs work alike:
+        krng = get_rng(child)
+        copied_rng = copy(krng)
+        @test isequal(krng, copied_rng) && hash(krng) == hash(copied_rng)
+        draw = @compile ((r, x) -> x .+ rand(r, Float32, size(x)))(krng, x)
+        first_draw = Array(draw(krng, x))
+        @test krng != copied_rng
+        @test Array(draw(copied_rng, x)) == first_draw && krng == copied_rng
+        @test first_draw != Array(draw(krng, x))
+        h_on_device = on_device(h, cunit, child, x)
+        @test Array(h_on_device(child, x)) != Array(h_on_device(child, x))
+        boxed_draw = on_device(b -> randn(b.value[1], 3), cunit, _ReactantBox((child, 1)))
+        @test boxed_draw(_ReactantBox((child, 1))) isa Reactant.ConcreteRArray{Float32,1}
+
+        # Compiled code doesn't see keys, RNGs and contexts it returns have none:
+        returned = @jit(((ctx, x) -> (rand(ctx, 2), get_rng(ctx), ctx))(child, x))
+        @test !has_rng_streamkey(returned[2]) && has_rng_streamkey(get_rng(child))
+        @test returned[3] isa GenContext{Float32} && !has_rng_streamkey(get_rng(returned[3]))
+        @test_throws ArgumentError @jit(((ctx, x) -> randn(subcontext(ctx, 1), size(x)))(child, x))
+        # Like other Reactant RNGs, keyed ones can't be created within compiled code:
+        @test_throws ArgumentError @jit((x -> randn(GenContext{Float32}(cunit, rootrng(cunit, 1)), size(x)))(x))
+        # Moving data to Reactant keeps keys, draws still need compiled code:
+        @test Reactant.to_rarray(krng) isa KeyedRNG{<:Reactant.ReactantRNG}
+        @test_throws ArgumentError rand(child, 3)
+
+        # Moving keyed contexts between units keeps their keys:
+        on_host = adapt(CPUnit(), child)
+        @test get_rng(on_host) isa KeyedRNG{Xoshiro}
+        @test rng_streamkey(get_rng(on_host)) == rng_streamkey(get_rng(child))
+        host_a = adapt(CPUnit(), rootrng(cunit, 11))
+        host_b = adapt(CPUnit(), rootrng(cunit, 22))
+        expected = copy(host_b)
+        rand(host_a, 8)
+        @test rand(host_b, 8) == rand(expected, 8)
+        moved = adapt(cunit, subcontext(GenContext(rootrng(42)), :chain, 1))
+        @test get_rng(rootcontext(GenContext{Float32}(cunit))) isa KeyedRNG{<:Reactant.ReactantRNG}
+        @test get_rng(moved) isa KeyedRNG{<:Reactant.ReactantRNG}
+        @test rng_streamkey(get_rng(moved)) == rng_streamkey(get_rng(child))
+    end
 end

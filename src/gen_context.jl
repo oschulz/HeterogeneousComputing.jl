@@ -49,9 +49,26 @@ to the GPU. Use `GenContext{T}(cunit)` for the unit's native default RNG.
 `adapt(cunit, ctx)` returns `ctx` when it already targets `cunit`. A move
 to another unit keeps the RNG if it is native to the new unit. Otherwise it
 creates a native generator seeded with random numbers drawn from the old one.
+A stream key of the generator (see [`rng_streamkey`](@ref)) stays.
 A destination construction error preserves the state of a copyable source
 RNG. Opaque native generators, such as cuRAND library RNGs, can advance if
 the destination fails after receiving the seed.
+
+[`rootcontext`](@ref) turns a context into one with a keyed RNG,
+[`subcontext`](@ref) derives child contexts from it.
+
+Each task should own its mutable RNG when moving contexts. [`on_device`](@ref)
+can draw from the source RNG while adapting its arguments, before the callback
+runs. Each replicate id gives its task a reproducible stream on `cunit`.
+
+```julia
+root = GenContext{Float32}(rootrng(42))
+draw = on_device(ctx -> rand(ctx, 12), cunit, root)
+tasks = map(1:8) do id
+    Threads.@spawn draw(subcontext(root, :replicate, id))
+end
+fetch.(tasks)
+```
 """
 struct GenContext{T<:AbstractFloat,CU<:AbstractComputeUnit,RNG<:AbstractRNG}
     cunit::CU
@@ -158,7 +175,7 @@ _rng_native_to(::Any, ::AbstractComputeUnit) = false
 # of `ctx`:
 function _derived_rng(ctx::GenContext, cunit::AbstractComputeUnit, home::AbstractComputeUnit)
     rng = _with_seed_draw(seeds -> _seeded_rng(cunit, seeds), ctx.rng, home)
-    return rng
+    return _keep_streamkey(ctx.rng, rng, cunit)
 end
 
 # Commit the source advance only after the destination was constructed.
