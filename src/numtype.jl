@@ -31,7 +31,8 @@ _no_numtype_for(Base.@nospecialize(T::Type)) = throw(ArgumentError("Can't derive
     if isempty(T.parameters)
         :(_no_numtype_for($T))
     else
-        :(promote_type(map(real_numtype, $((T.parameters...,)))...))
+        numtypes = [:(real_numtype($(QuoteNode(p)))) for p in T.parameters]
+        :(promote_type($(numtypes...)))
     end
 end
 

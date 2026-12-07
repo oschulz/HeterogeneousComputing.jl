@@ -7,6 +7,10 @@ import Dates
 
 @testset "numtype" begin
     @testset "real_numtype" begin
+        # A tuple stays inferable after it occurs inside an array parameter.
+        @test real_numtype(Tuple{Vector{Tuple{Float64,Float64}},Vector{Float64}}) == Float64
+        @test @inferred(real_numtype(Tuple{Float64,Float64})) == Float64
+
         a = 4.2f0
         b = Complex(a, a)
         A = fill(fill(rand(Float32, 5), 10), 5)
