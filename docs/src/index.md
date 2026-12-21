@@ -122,17 +122,44 @@ On 32-bit x86 Linux, use JLArrays 0.4 with KernelAbstractions 0.9. The PoCL back
 
 # Migrating from 0.2 to 0.3
 
-Unit discovery in 0.3 skips existing two-argument methods such as `get_compute_unit_impl(::Type, x::MyBuffer)`. Define [`HeterogeneousComputing.get_compute_unit_impl`](@ref) for the value alone and return its compute unit. For a buffer that stores its MLDataDevices device, use
+Julia 1.10 remains the minimum. If your project pins dependencies, check these bounds before you update.
+
+| Package | Compatible versions in 0.3 |
+|:--|:--|
+| Adapt | 4 |
+| MLDataDevices | 1.17.10 or later in 1.x |
+| CUDA (optional) | 5.8 or later in 5.x, or 6.x |
+| KernelAbstractions (optional) | 0.9 or 0.10 |
+| Reactant (optional) | 0.2.296 or later in 0.2.x |
+
+## Compute units
+
+[`DeviceUnit(dev)`](@ref DeviceUnit) wraps an MLDataDevices device. `CPUnit()` still works, as does dispatch on `::CPUnit`.
+
+| In 0.2 | In 0.3 |
+|:--|:--|
+| `CUDAUnit(dev)` for a `CUDA.CuDevice` | `AbstractComputeUnit(dev)` or `DeviceUnit(CUDADevice(dev))` |
+| `CUDAUnit(id)` for a device number | `AbstractComputeUnit(CUDA.CuDevice(id))` |
+| Dispatch on `::CUDAUnit` | Dispatch on `::DeviceUnit{<:CUDADevice}` |
+| `CUDA.CUDABackend(unit)` or `convert(KernelAbstractions.GPU, unit)` | `KernelAbstractions.Backend(unit)` |
+
+Version 0.3 removes `AbstractComputeAccelerator` and `AbstractGPUnit`. Use [`is_host_unit(unit)`](@ref is_host_unit) to select a host implementation. For a custom host unit, define `HeterogeneousComputing.is_host_unit(::MyHost) = true`.
+
+Unit discovery skips two-argument methods such as `get_compute_unit_impl(::Type, x::MyBuffer)`. Define [`HeterogeneousComputing.get_compute_unit_impl`](@ref) for the value alone. For a buffer that stores its MLDataDevices device, use
 
 ```julia
 HeterogeneousComputing.get_compute_unit_impl(x::MyBuffer) = DeviceUnit(x.device)
 ```
 
-Use [`DeviceUnit(dev)`](@ref DeviceUnit) to wrap an MLDataDevices device. For example, replace the old `CUDAUnit` constructor for a given `CUDA.CuDevice` with `DeviceUnit(CUDADevice(dev))`. For code that used `AbstractComputeAccelerator` or `AbstractGPUnit` to choose a host implementation, use [`is_host_unit(unit)`](@ref is_host_unit). Obtain the kernel backend with `KernelAbstractions.Backend(unit)` in place of version-specific calls such as `CUDA.CUDABackend(unit)` or `convert(KernelAbstractions.GPU, unit)`.
+## Generation contexts
 
-For a custom compute unit, `GenContext{T}(unit)` calls `MLDataDevices.default_device_rng(unit)`. Define that method for your unit type or pass a suitable RNG explicitly with `GenContext{T}(unit, rng)`.
+- [`GenContext{T}(unit)`](@ref GenContext) uses the unit's default RNG. For a custom unit, define `MLDataDevices.default_device_rng(unit)` or pass the RNG explicitly with `GenContext{T}(unit, rng)`.
+- `GenContext{T}(rng)` now infers the unit from the RNG. If the unit is unknown, pass it explicitly. For a GPU RNG that lacks a device identifier, select the correct device before constructing the context.
+- Moving a context with `adapt(unit, ctx)` can draw from its RNG to seed a generator on the destination. Give each parallel task a distinct stream with [`subcontext(root, :task, id)`](@ref subcontext) for a keyed `root`. A transfer preserves the stream key, but different backends can produce different draws.
 
-The device overload of [`on_device`](@ref) no longer applies the device's element-type preference to its arguments. Convert explicitly when a computation requires a particular precision.
+## Transfers and precision
+
+[`on_device`](@ref) preserves input precision even when the device specifies an element type. `GenContext(dev)` uses the device's floating-point preference. `GenContext(DeviceUnit(dev))` defaults to `Float64`. Use `GenContext{T}` to choose the precision explicitly.
 
 ```julia
 using HeterogeneousComputing, MLDataDevices
@@ -141,4 +168,14 @@ x = [1.0, 2.0]
 dev = cpu_device(Float32)
 on_device(eltype, dev, x)(x)                  # Float64
 on_device(x -> sum(Float32.(x)), dev, x)(x)   # 3.0f0
+get_precision(GenContext(dev))                # Float32
+get_precision(GenContext(DeviceUnit(dev)))    # Float64
 ```
+
+Use concrete element types when you need to infer precision. For example, `get_precision(AbstractFloat[1.0])` now returns `HeterogeneousComputing.NoPrecision{AbstractFloat}`. Use `Float32[1.0]` for single precision.
+
+Move arguments to a common unit before calling the function returned by `on_device`. It rejects mixed units even inside a tuple. For such data, [`get_gencontext`](@ref) returns a `HeterogeneousComputing.NoGenContext` instance.
+
+`on_device` moves the result back to the arguments' unit. If all arguments are independent of any unit, the result stays on the target.
+
+`adapt(CPUnit(), arrays)` keeps a host `Array` and its elements unchanged. Use `map(adapt(CPUnit()), arrays)` to move each device array it contains. For a `DiffEqArray`, adaptation moves the state `u` and keeps the original time axis `t`.
