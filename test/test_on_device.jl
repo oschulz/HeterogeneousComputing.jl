@@ -56,8 +56,18 @@ Adapt.adapt_structure(dev::AbstractDevice, x::_DeviceBox) = _DeviceBox(Adapt.ada
     for target in (unit, get_device(unit))
         @test on_device(b -> b.data isa JLArray{Float64}, target, box)(box)
     end
-    trajectory = DiffEqArray([Float16[3, 4], Float16[5, 6]], Float16[1, 2])
-    @test Adapt.adapt(unit, trajectory).t === trajectory.t
+    trajectory = DiffEqArray([Float16[3, 4], Float16[5, 6]], Float16[1, 2], :keep)
+    moved = Adapt.adapt(unit, trajectory)
+    @test moved.t === trajectory.t && moved.p === :keep && moved.sys === trajectory.sys
+    @test get_compute_unit(moved) == unit
+    @test get_compute_unit(DiffEqArray([trajectory.u[1], moved.u[2]], trajectory.t)) isa MixedComputeSystem
+    back = Adapt.adapt(CPUnit(), moved)
+    @test all(u -> u isa Vector{Float16}, back.u) && back.u == trajectory.u
+    @test on_device(v -> first(v.u), CPUnit(), moved)(moved) isa JLArray{Float16}
+    scalar = DiffEqArray(Float32[3, 4], [1, 2])
+    values = Adapt.adapt(unit, scalar)
+    @test get_compute_unit(values) == unit
+    @test Adapt.adapt(CPUnit(), values).u == scalar.u
     placement(v) = (first(v.u) isa JLArray{Float16}, v.t isa Vector{Float16})
     for target in (unit, get_device(unit))
         @test on_device(placement, target, trajectory)(trajectory) == (true, true)

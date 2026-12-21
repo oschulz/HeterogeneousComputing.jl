@@ -34,7 +34,11 @@ using Adapt: adapt
             @test adapt(CPUnit(), moved) == Float32[1, 2, 3]
             @test on_device(cl.context, target)() == ctx
             @test on_device(cl.queue, target)().context == ctx
-            @test OpenCL.context(rand(rootrng(target, 42), Float32, 3)) == ctx
+            rng = rootrng(target, 42)
+            @test OpenCL.context(rand(rng, Float32, 3)) == ctx
+            @test get_compute_unit(rootrng(rng)) == target
+            @test cl.queue() == src_queue
+            @test Array(a .+ 1) == Float32[2, 3, 4]
             f = on_device(x -> x .+ 1, target, a)
             result = f(a)
             @test OpenCL.context(result) == src_ctx

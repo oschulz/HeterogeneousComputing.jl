@@ -207,8 +207,10 @@ _rng_home(::Any, cunit::AbstractComputeUnit) = cunit
 # Draws four 64-bit seeds as 32-bit integers, which all RNGs support:
 function _draw_seeds(rng::AbstractRNG, home::AbstractComputeUnit)
     A = allocate_array(home, UInt32, (8,))
-    _within_unit(() -> _fill_random!(Random.rand!, rng, A), home)
-    u = Array(A)
+    u = _within_unit(home) do
+        _fill_random!(Random.rand!, rng, A)
+        return Array(A)
+    end
     return ntuple(i -> UInt64(u[2i - 1]) | UInt64(u[2i]) << 32, Val(4))
 end
 
